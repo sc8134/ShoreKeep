@@ -61,6 +61,11 @@ _JOB_COLUMNS = {
     "bandwidth_limit_kbps": "REAL DEFAULT 0",
     "retry_count": "INTEGER DEFAULT 0",
     "max_retries": "INTEGER DEFAULT 0",
+    # Phase 2: profile tracking
+    "profile_id": "VARCHAR",
+    # Phase 3: post-download actions
+    "post_action": "VARCHAR DEFAULT 'none'",
+    "post_action_dest": "VARCHAR",
 }
 
 # User columns added after initial schema.
@@ -73,16 +78,9 @@ _USER_COLUMNS = {
 }
 
 _REQUIRED_TABLES = {
-    "user",
-    "authsession",
-    "agentpair",
-    "agentdevice",
-    "desktopjob",
-    "subscription",
-    "billingevent",
-    "job",
-    "cookieprofile",
-    "bandwidthsettings",
+    "user", "authsession", "agentpair", "agentdevice", "desktopjob",
+    "subscription", "billingevent", "job", "cookieprofile",
+    "bandwidthsettings", "downloadprofile", "scheduledbandwidth", "webhookconfig",
 }
 
 # Columns that must exist on the job table after all migrations have run.
@@ -93,6 +91,11 @@ _REQUIRED_JOB_COLUMNS = {
     "playlist_index", "playlist_count", "error_code", "max_filesize_mb",
     "priority", "run_after", "parent_job_id", "item_index",
     "bandwidth_limit_kbps", "retry_count", "max_retries",
+    "profile_id", "post_action", "post_action_dest",
+}
+
+_USER_EXTRA_COLUMNS = {
+    "active_profile_id": "VARCHAR",
 }
 
 
@@ -113,7 +116,8 @@ def _migrate_user_table() -> None:
         existing = {row[1] for row in conn.exec_driver_sql("PRAGMA table_info(user)")}
         if not existing:
             return
-        for name, ddl in _USER_COLUMNS.items():
+        all_user_cols = {**_USER_COLUMNS, **_USER_EXTRA_COLUMNS}
+        for name, ddl in all_user_cols.items():
             if name not in existing:
                 conn.exec_driver_sql(f'ALTER TABLE "user" ADD COLUMN "{name}" {ddl}')
         conn.exec_driver_sql(
@@ -121,6 +125,9 @@ def _migrate_user_table() -> None:
         )
         conn.exec_driver_sql(
             "CREATE INDEX IF NOT EXISTS ix_user_reset_token ON \"user\" (reset_token_hash)"
+        )
+        conn.exec_driver_sql(
+            "CREATE INDEX IF NOT EXISTS ix_user_active_profile ON \"user\" (active_profile_id)"
         )
 
 

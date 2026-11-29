@@ -176,6 +176,32 @@ def sweep_sessions() -> None:
         logger.info("purged %d session(s) and %d pairing token(s)", removed, pairs)
 
 
+def apply_scheduled_bandwidth() -> None:
+    """Read all enabled bandwidth schedules and update the global limit if any apply now."""
+    from ..automation import scheduled_limit_kbps_now
+    from ..bandwidth import set_global_limit
+    from ..models import ScheduledBandwidth
+    with Session(engine) as session:
+        slots = session.exec(
+            select(ScheduledBandwidth).where(ScheduledBandwidth.enabled == True)  # noqa: E712
+        ).all()
+    if not slots:
+        return
+    rows = [
+        {
+            "start_hour": s.start_hour,
+            "end_hour": s.end_hour,
+            "limit_kbps": s.limit_kbps,
+            "enabled": s.enabled,
+        }
+        for s in slots
+    ]
+    limit = scheduled_limit_kbps_now(rows)
+    if limit is not None:
+        set_global_limit(limit)
+        logger.debug("scheduled bandwidth: set limit to %.1f KB/s", limit)
+
+
 def main() -> None:
     init_db()
     # Reload persisted bandwidth limit into memory.
@@ -192,6 +218,7 @@ def main() -> None:
                 reap_stale_desktop_jobs,
                 prune_desktop_usage,
                 sweep_sessions,
+                apply_scheduled_bandwidth,
             ):
                 try:
                     task()

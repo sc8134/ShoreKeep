@@ -12,15 +12,14 @@ from .bandwidth import router as bandwidth_router
 from .billing import router as billing_router
 from .cookie_profiles import router as cookie_profiles_router
 from .jobs import router as jobs_router
+from .profiles import router as profiles_router
+from .schedule import router as schedule_router
+from .webhooks import router as webhooks_router
 
 _DEV_KEY = "dev-insecure-change-me"
 
 
 def _check_production_config() -> None:
-    """Hard-fail on the most dangerous misconfiguration: a known-insecure secret
-    key in an environment that looks like production. Cookies encrypted with the
-    dev key are trivially decryptable by anyone who reads the source.
-    """
     if settings.secret_key == _DEV_KEY:
         if settings.cookie_secure or (settings.database_url or "").strip():
             raise RuntimeError(
@@ -37,6 +36,9 @@ app.include_router(agent_router)
 app.include_router(bandwidth_router)
 app.include_router(billing_router)
 app.include_router(cookie_profiles_router)
+app.include_router(profiles_router)
+app.include_router(schedule_router)
+app.include_router(webhooks_router)
 app.include_router(jobs_router)
 
 _check_production_config()

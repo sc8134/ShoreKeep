@@ -4,6 +4,16 @@ Notable changes to Shorekeep. The format follows [Keep a Changelog](https://keep
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-11-25
+
+### Added
+
+- **Full download profiles** — `DownloadProfile` model groups name, download folder, preset, bandwidth cap, and an optional cookie profile. Full CRUD at `GET/POST/PATCH/DELETE /v1/profiles`. One profile can be marked default and activated; job creation automatically inherits its preset, bandwidth cap, and cookies for any field left at the default value. Explicit job values always override the profile.
+- **Profile switcher** — `POST /v1/profiles/{id}/activate` and `POST /v1/profiles/deactivate`. Active profile ID exposed in `/v1/auth/me`. Desktop agent caches active profile on pair and exposes it in `/health` and `/v1/me`. `POST /v1/profile/switch` on the agent for tray and window integration.
+- **Post-download actions** — `post_action` field on job create: `none`, `move`, `open_folder`, `extract_audio`. `move` relocates the finished file to `post_action_dest` with automatic deduplication. `extract_audio` runs ffmpeg MP3 conversion after the download. Actions execute in the pipeline immediately after the file is saved.
+- **Webhooks** — `GET/PUT/PATCH/DELETE /v1/webhook` per user. HMAC-SHA256 signed payloads (`X-Shorekeep-Signature`), configurable for done/failed events, SSRF guard on the URL, secret never returned in responses. Fires from the pipeline on job completion and failure.
+- **Scheduled bandwidth** — `GET/POST/PATCH/DELETE /v1/schedule/bandwidth`. Time-of-day slots with start/end hour and KB/s cap. Worker evaluates all enabled slots every minute and applies the most restrictive active one as the global limit.
+
 ## [0.5.1] - 2026-11-24
 
 ### Added
@@ -95,6 +105,7 @@ Notable changes to Shorekeep. The format follows [Keep a Changelog](https://keep
 
 - Downloads from the native window and a retry when the first start fails.
 
+[0.5.2]: https://github.com/sc8134/ShoreKeep/releases/tag/v0.5.2
 [0.5.1]: https://github.com/sc8134/ShoreKeep/releases/tag/v0.5.1
 [0.5.0]: https://github.com/sc8134/ShoreKeep/releases/tag/v0.5.0
 [0.4.2]: https://github.com/sc8134/ShoreKeep/releases/tag/v0.4.2

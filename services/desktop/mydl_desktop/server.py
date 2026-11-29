@@ -134,10 +134,23 @@ class PairRegistry:
             self.config.device_token = token
             self.config.save()
         user = data.get("user") or {}
+        limits = data.get("limits") or {}
+        # Sync active profile from server
+        active_profile = data.get("active_profile") or {}
+        if active_profile.get("id"):
+            self.config.active_profile_id = active_profile["id"]
+            self.config.active_profile_name = active_profile.get("name")
+            self.config.profile_preset = active_profile.get("preset")
+            self.config.profile_bandwidth_kbps = float(active_profile.get("bandwidth_limit_kbps") or 0)
+            folder = active_profile.get("download_folder")
+            if folder:
+                self.config.profile_download_folder = folder
+            self.config.save()
         return {
             "user": {"id": user.get("id", ""), "email": user.get("email", ""), "plan": user.get("plan", "free")},
-            "limits": data.get("limits") or {},
+            "limits": limits,
             "device_token": token,
+            "active_profile": active_profile,
         }
 
 
@@ -205,6 +218,10 @@ def create_app(
             "active_jobs": manager.active_jobs(limit=3),
             "pending": detector.current(),
             "update_available": update_available,
+            "active_profile": {
+                "id": config.active_profile_id,
+                "name": config.active_profile_name,
+            } if config.active_profile_id else None,
             "last_event": (
                 {
                     "id": latest.get("id"),
@@ -409,7 +426,51 @@ def create_app(
             "limits": identity["limits"],
             "download_dir": str(config.download_path),
             "browsers": probe_browsers(),
+            "active_profile": {
+                "id": config.active_profile_id,
+                "name": config.active_profile_name,
+            } if config.active_profile_id else None,
         }
+
+    class ProfileSwitchRequest(BaseModel):
+        profile_id: str | None = None   # None = deactivate
+
+    @app.post("/v1/profile/switch")
+    def switch_profile(
+        payload: ProfileSwitchRequest,
+        identity: dict[str, Any] = Depends(require_pair),
+    ) -> dict[str, Any]:
+        """Activate or deactivate a profile from the tray/window."""
+        if payload.profile_id is None:
+            config.active_profile_id = None
+            config.active_profile_name = None
+            config.profile_preset = None
+            config.profile_bandwidth_kbps = 0.0
+            config.profile_download_folder = None
+            config.save()
+            return {"active_profile": None}
+
+        # Fetch the profile from the server to get its full details.
+        import urllib.request as _ur
+        req = _ur.Request(
+            f"{config.server_base}/v1/profiles/{payload.profile_id}",
+            headers={"Authorization": f"Bearer {config.device_token}"},
+            method="GET",
+        )
+        try:
+            with _ur.urlopen(req, timeout=10) as resp:
+                import json as _json
+                profile = _json.load(resp)
+        except Exception as exc:
+            raise HTTPException(status_code=503, detail=f"Could not fetch profile from server: {exc}") from exc
+
+        config.active_profile_id = profile["id"]
+        config.active_profile_name = profile["name"]
+        config.profile_preset = profile.get("preset")
+        config.profile_bandwidth_kbps = float(profile.get("bandwidth_limit_kbps") or 0)
+        config.profile_download_folder = profile.get("download_folder")
+        config.save()
+        return {"active_profile": {"id": profile["id"], "name": profile["name"]}}
 
     @app.post("/v1/run", status_code=201)
     def run(

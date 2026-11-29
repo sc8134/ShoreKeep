@@ -52,6 +52,7 @@ class UserRead(BaseModel):
     email: str
     plan: str
     email_verified: bool = False
+    active_profile_id: str | None = None
     created_at: datetime
 
     @classmethod
@@ -61,6 +62,7 @@ class UserRead(BaseModel):
             email=user.email,
             plan=user.plan,
             email_verified=bool(getattr(user, "email_verified", False)),
+            active_profile_id=getattr(user, "active_profile_id", None),
             created_at=user.created_at,
         )
 

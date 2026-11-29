@@ -19,7 +19,7 @@ from ..cookies import CookieError, encrypt_cookies, validate_cookies
 from ..db import engine, get_session, quota_guard
 from ..engine.errors import retryable_code
 from ..engine.storage import storage
-from ..models import ACTIVE_STATUSES, TERMINAL_STATUSES, CookieProfile, Job, User, utcnow
+from ..models import ACTIVE_STATUSES, TERMINAL_STATUSES, CookieProfile, DownloadProfile, Job, User, utcnow
 from ..plans import plan_for, preset_allowed, usage as plan_usage
 from ..ratelimit import SlidingWindowLimiter
 from ..security import UnsafeURLError, assert_public_http_url
@@ -44,6 +44,8 @@ class JobCreate(BaseModel):
     run_after: datetime | None = None
     bandwidth_limit_kbps: float = Field(default=0.0, ge=0)
     max_retries: int = Field(default=0, ge=0, le=10)
+    post_action: str = "none"
+    post_action_dest: str | None = Field(default=None, max_length=512)
 
 
 class JobRead(BaseModel):
@@ -79,6 +81,9 @@ class JobRead(BaseModel):
     bandwidth_limit_kbps: float = 0.0
     max_retries: int = 0
     retry_count: int = 0
+    profile_id: str | None = None
+    post_action: str = "none"
+    post_action_dest: str | None = None
 
 
 def _chapters(job: Job) -> list[dict] | None:
@@ -132,6 +137,9 @@ def _to_read(job: Job) -> JobRead:
         bandwidth_limit_kbps=float(getattr(job, "bandwidth_limit_kbps", 0) or 0),
         max_retries=int(getattr(job, "max_retries", 0) or 0),
         retry_count=int(getattr(job, "retry_count", 0) or 0),
+        profile_id=getattr(job, "profile_id", None),
+        post_action=getattr(job, "post_action", "none") or "none",
+        post_action_dest=getattr(job, "post_action_dest", None),
     )
 
 
@@ -176,8 +184,42 @@ def create_job(
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise HTTPException(status_code=400, detail="Enter a valid http(s) URL")
+    # Apply active profile defaults for any field the request leaves at its zero value.
+    active_profile: DownloadProfile | None = None
+    if user is not None:
+        active_id = getattr(user, "active_profile_id", None)
+        if active_id:
+            active_profile = session.get(DownloadProfile, active_id)
+            if active_profile and active_profile.user_id != user.id:
+                active_profile = None  # safety check
+
+    if active_profile:
+        # Preset: only override if not explicitly set by the caller
+        if payload.preset == "best" and active_profile.preset:
+            payload = payload.model_copy(update={"preset": active_profile.preset})
+        # Bandwidth cap: profile wins when job has none
+        if payload.bandwidth_limit_kbps == 0.0 and active_profile.bandwidth_limit_kbps > 0:
+            payload = payload.model_copy(
+                update={"bandwidth_limit_kbps": active_profile.bandwidth_limit_kbps}
+            )
+        # Cookie profile: use profile's cookie set when job has no inline cookies
+        if not payload.cookies and not payload.cookie_profile_id and active_profile.cookie_profile_id:
+            payload = payload.model_copy(
+                update={"cookie_profile_id": active_profile.cookie_profile_id}
+            )
+
+    # Validate preset (may have been updated from profile)
     if payload.preset not in PRESETS:
         raise HTTPException(status_code=400, detail=f"preset must be one of {sorted(PRESETS)}")
+
+    from ..automation import VALID_POST_ACTIONS
+    if payload.post_action not in VALID_POST_ACTIONS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"post_action must be one of {sorted(VALID_POST_ACTIONS)}",
+        )
+    if payload.post_action == "move" and not payload.post_action_dest:
+        raise HTTPException(status_code=400, detail="post_action_dest is required when post_action is 'move'")
 
     ensure_same_origin(request)
 
@@ -312,6 +354,9 @@ def create_job(
             run_after=run_after,
             bandwidth_limit_kbps=payload.bandwidth_limit_kbps,
             max_retries=payload.max_retries,
+            profile_id=active_profile.id if active_profile else None,
+            post_action=payload.post_action,
+            post_action_dest=payload.post_action_dest,
         )
         session.add(job)
         session.commit()

@@ -27,6 +27,8 @@ class User(SQLModel, table=True):
     # Password reset
     reset_token_hash: str | None = Field(default=None, index=True)
     reset_token_expires_at: datetime | None = None
+    # Active download profile (nullable = no active profile)
+    active_profile_id: str | None = Field(default=None, index=True)
 
 
 class AuthSession(SQLModel, table=True):
@@ -39,8 +41,6 @@ class AuthSession(SQLModel, table=True):
 
 
 class AgentPair(SQLModel, table=True):
-    """One-time pairing token handed from the web app to the desktop companion."""
-
     token_hash: str = Field(primary_key=True)
     user_id: str = Field(index=True, foreign_key="user.id")
     created_at: datetime = Field(default_factory=utcnow)
@@ -48,8 +48,6 @@ class AgentPair(SQLModel, table=True):
 
 
 class AgentDevice(SQLModel, table=True):
-    """Long-lived token the desktop companion stores locally after pairing."""
-
     id: str = Field(primary_key=True, default_factory=lambda: uuid4().hex)
     token_hash: str = Field(index=True, unique=True)
     user_id: str = Field(index=True, foreign_key="user.id")
@@ -59,13 +57,6 @@ class AgentDevice(SQLModel, table=True):
 
 
 class DesktopJob(SQLModel, table=True):
-    """Server-side record of a download executed by the desktop companion.
-
-    Rows exist only for metering (hourly quota, concurrency, abuse stats); the
-    media never reaches the server. ``id`` is ``<device_id>:<client job id>`` so
-    repeated reserve/report calls are idempotent per device.
-    """
-
     id: str = Field(primary_key=True)
     job_id: str = Field(index=True)
     user_id: str = Field(index=True, foreign_key="user.id")
@@ -80,8 +71,6 @@ class DesktopJob(SQLModel, table=True):
 
 
 class Subscription(SQLModel, table=True):
-    """Current billing subscription per user, mirrored from Paddle webhooks."""
-
     user_id: str = Field(primary_key=True, foreign_key="user.id")
     provider: str = "paddle"
     customer_id: str | None = Field(default=None, index=True)
@@ -96,8 +85,6 @@ class Subscription(SQLModel, table=True):
 
 
 class BillingEvent(SQLModel, table=True):
-    """Processed webhook ids, so Paddle retries are idempotent."""
-
     event_id: str = Field(primary_key=True)
     event_type: str = Field(index=True)
     user_id: str | None = Field(default=None, index=True)
@@ -108,7 +95,7 @@ class BandwidthSettings(SQLModel, table=True):
     """Persisted global bandwidth limit. Single row keyed by id=1."""
 
     id: int = Field(primary_key=True, default=1)
-    limit_kbps: float = Field(default=0.0)   # 0 = unlimited
+    limit_kbps: float = Field(default=0.0)
     updated_at: datetime = Field(default_factory=utcnow)
 
 
@@ -120,6 +107,48 @@ class CookieProfile(SQLModel, table=True):
     name: str = Field(max_length=64)
     domain: str = Field(max_length=253)
     cookies_enc: str
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class DownloadProfile(SQLModel, table=True):
+    """Full download profile: name, folder, preset, bandwidth cap, optional cookies."""
+
+    id: str = Field(primary_key=True, default_factory=lambda: uuid4().hex)
+    user_id: str = Field(index=True, foreign_key="user.id")
+    name: str = Field(max_length=64)
+    download_folder: str | None = Field(default=None, max_length=512)
+    preset: str | None = Field(default=None, max_length=16)
+    bandwidth_limit_kbps: float = Field(default=0.0)
+    cookie_profile_id: str | None = Field(default=None, foreign_key="cookieprofile.id")
+    is_default: bool = Field(default=False)
+    created_at: datetime = Field(default_factory=utcnow)
+    updated_at: datetime = Field(default_factory=utcnow)
+
+
+class ScheduledBandwidth(SQLModel, table=True):
+    """Time-of-day bandwidth schedule slot."""
+
+    id: str = Field(primary_key=True, default_factory=lambda: uuid4().hex)
+    user_id: str = Field(index=True, foreign_key="user.id")
+    label: str = Field(default="", max_length=64)
+    start_hour: int = Field(ge=0, le=23)
+    end_hour: int = Field(ge=0, le=23)
+    limit_kbps: float = Field(ge=0)
+    enabled: bool = Field(default=True)
+    created_at: datetime = Field(default_factory=utcnow)
+
+
+class WebhookConfig(SQLModel, table=True):
+    """Per-user webhook fired on job completion."""
+
+    id: str = Field(primary_key=True, default_factory=lambda: uuid4().hex)
+    user_id: str = Field(index=True, unique=True, foreign_key="user.id")
+    url: str = Field(max_length=2048)
+    secret: str | None = Field(default=None, max_length=256)
+    on_done: bool = Field(default=True)
+    on_failed: bool = Field(default=False)
+    enabled: bool = Field(default=True)
     created_at: datetime = Field(default_factory=utcnow)
     updated_at: datetime = Field(default_factory=utcnow)
 
@@ -165,17 +194,24 @@ class Job(SQLModel, table=True):
     worker_id: str | None = None
 
     # Priority and scheduling
-    priority: int = Field(default=0)   # 0 = normal, 1 = high (Pro only)
-    run_after: datetime | None = None  # if set, worker skips until now >= run_after
+    priority: int = Field(default=0)
+    run_after: datetime | None = None
 
     # Playlist per-item children
     parent_job_id: str | None = Field(default=None, index=True, foreign_key="job.id")
     item_index: int | None = None
 
-    # Phase 1 (power controls): per-job bandwidth cap and auto-retry
-    bandwidth_limit_kbps: float = Field(default=0.0)  # 0 = use global / unlimited
+    # Phase 1 — bandwidth + retry
+    bandwidth_limit_kbps: float = Field(default=0.0)
     retry_count: int = Field(default=0)
-    max_retries: int = Field(default=0)  # 0 = no auto-retry
+    max_retries: int = Field(default=0)
+
+    # Phase 2 — active profile at creation time
+    profile_id: str | None = Field(default=None, index=True)
+
+    # Phase 3 — post-download action
+    post_action: str = Field(default="none")
+    post_action_dest: str | None = Field(default=None, max_length=512)
 
     created_at: datetime = Field(default_factory=utcnow, index=True)
     started_at: datetime | None = None

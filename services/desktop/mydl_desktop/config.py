@@ -42,6 +42,13 @@ class AgentConfig:
     hotkey: str = "ctrl+alt+s"
     clipboard_monitor: bool = False
     watch_folder: str = ""
+    # Active download profile cached from the server
+    active_profile_id: str | None = None
+    active_profile_name: str | None = None
+    # Profile-level overrides (cached locally, refreshed on pair/startup)
+    profile_preset: str | None = None
+    profile_bandwidth_kbps: float = 0.0
+    profile_download_folder: str | None = None
 
     @property
     def download_path(self) -> Path:

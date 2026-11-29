@@ -16,6 +16,7 @@ from ..db import engine
 from ..models import Job, utcnow
 from ..security import UnsafeURLError, assert_public_http_url
 from ..pubsub import IS_REDIS, publish_job_state
+from ..automation import VALID_POST_ACTIONS, build_webhook_payload, fire_webhook, run_post_action
 from .errors import classify_error
 from .extract import build_plan, extract_info
 from .playlist import build_playlist_zip, entry_title, entry_url, is_playlist, playlist_entries
@@ -181,6 +182,68 @@ def _store_playlist_children(
         session.commit()
 
 
+def _run_post_action(job_id: str, output_path: str) -> None:
+    """Execute the job's post-download action and update the output_path if the file moved."""
+    with Session(engine) as session:
+        job = session.get(Job, job_id)
+        if job is None:
+            return
+        action = getattr(job, "post_action", "none") or "none"
+        dest = getattr(job, "post_action_dest", None)
+
+    if action == "none":
+        return
+
+    new_path = run_post_action(action, output_path, dest, job_id)
+
+    if new_path and new_path != output_path:
+        with Session(engine) as session:
+            job = session.get(Job, job_id)
+            if job is not None:
+                job.output_path = new_path
+                session.add(job)
+                session.commit()
+
+    # Fire webhook if configured.
+    _fire_job_webhook(job_id, "done")
+
+
+def _fire_job_webhook(job_id: str, status: str) -> None:
+    """Deliver the configured webhook for this job's user, if any."""
+    from ..models import WebhookConfig
+    from sqlmodel import select as _select
+    try:
+        with Session(engine) as session:
+            job = session.get(Job, job_id)
+            if job is None or not job.user_id:
+                return
+            wh = session.exec(
+                _select(WebhookConfig).where(
+                    WebhookConfig.user_id == job.user_id,
+                    WebhookConfig.enabled == True,  # noqa: E712
+                )
+            ).first()
+            if wh is None:
+                return
+            if status == "done" and not wh.on_done:
+                return
+            if status == "failed" and not wh.on_failed:
+                return
+            payload = build_webhook_payload(job_id, status, {
+                "title": job.title,
+                "preset": job.preset,
+                "output_name": job.output_name,
+                "output_size": job.output_size,
+                "error": job.error,
+                "error_code": job.error_code,
+                "finished_at": job.finished_at,
+            })
+            url, secret = wh.url, wh.secret
+        fire_webhook(url, secret, payload)
+    except Exception:
+        logger.exception("webhook delivery failed for job %s", job_id)
+
+
 def run_job(job_id: str) -> None:
     with Session(engine) as session:
         job = session.get(Job, job_id)
@@ -260,13 +323,18 @@ def run_job(job_id: str) -> None:
             except Exception:
                 logger.exception("could not store subtitles for job %s", job_id)
         reporter.complete(stored)
+        # Execute post-download action after the file is saved.
+        _run_post_action(job_id, stored.path)
     except UnsafeURLError as exc:
         _safe_fail(reporter, exc)
+        _fire_job_webhook(job_id, "failed")
     except CookieError as exc:
         _safe_fail(reporter, exc)
+        _fire_job_webhook(job_id, "failed")
     except Exception as exc:
         logger.exception("job %s failed", job_id)
         _safe_fail(reporter, exc)
+        _fire_job_webhook(job_id, "failed")
     finally:
         if cookies_enc:
             _clear_cookies(job_id)
