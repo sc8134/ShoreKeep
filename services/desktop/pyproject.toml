@@ -10,7 +10,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
-    "yt-dlp>=2026.10.26",
+    "yt-dlp>=2026.11.23",
     "mydl-cli>=0.1.0",
     "imageio-ffmpeg>=0.5",
     "cryptography>=42",
